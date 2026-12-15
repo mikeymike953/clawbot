@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>California freeway speeds</title>
+<meta name="claude:search" content="A live-data map of California freeway traffic drawn from Caltrans PeMS roadway sensors. Each freeway is colored by the latest 5-minute average speed, from red for stop-and-go to green for free flow. You can zoom and pan, jump to the Bay Area, Los Angeles, San Diego or Sacramento, hover a sensor for speed and flow, and see the slowest corridors. Also called a traffic map or congestion map.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: full-screen canvas map with a right-hand summary rail; rail drops below the map on phones. */
+:root {
+  --bg: #f3f4f1;
+  --panel: #ffffff;
+  --ink: #1b2430;
+  --muted: #5d6a78;
+  --line: #d9ddd8;
+  --sea: #dfe8ee;
+  --land: #f7f6f1;
+  --road-none: #c4c9c4;
+  --accent: #165f8c;
+  --s1: #b3141a; --s2: #e8590c; --s3: #f2b300; --s4: #7ac143; --s5: #1c9a55;
+  --display: "Barlow Semi Condensed", "Arial Narrow", system-ui, sans-serif;
+  --body: "Barlow", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11161c; --panel: #19202a; --ink: #e8ecf0; --muted: #98a5b3; --line: #2b3541;
+    --sea: #0d1319; --land: #161d26; --road-none: #3a4552; --accent: #6bb6e6;
+    --s1: #ff5a52; --s2: #ff8a3d; --s3: #ffcf33; --s4: #8fd14f; --s5: #34c778;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11161c; --panel: #19202a; --ink: #e8ecf0; --muted: #98a5b3; --line: #2b3541;
+  --sea: #0d1319; --land: #161d26; --road-none: #3a4552; --accent: #6bb6e6;
+  --s1: #ff5a52; --s2: #ff8a3d; --s3: #ffcf33; --s4: #8fd14f; --s5: #34c778;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.45 var(--body); }
+.app { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+h1 { font: 700 24px/1.1 var(--display); margin: 0; letter-spacing: .01em; text-wrap: balance; }
+.asof { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; min-height: 0; }
+.mapwrap { position: relative; min-height: 0; background: var(--sea); }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; display: block; }
+canvas.drag { cursor: grabbing; }
+.presets { position: absolute; left: 12px; top: 12px; right: 64px; display: flex; gap: 6px; flex-wrap: wrap; }
+button.chip { font: 500 13px/1 var(--body); padding: 8px 11px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+button.chip:hover { border-color: var(--accent); }
+button.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+:root[data-theme="dark"] button.chip[aria-pressed="true"] { color: #07131c; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) button.chip[aria-pressed="true"] { color: #07131c; } }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.zoom { position: absolute; right: 12px; top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.zoom button { width: 36px; height: 36px; font: 500 20px/1 var(--body); border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+.zoom button:hover { border-color: var(--accent); }
+.tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.18); max-width: 240px; display: none; z-index: 3; }
+.tip b { font: 600 14px/1.2 var(--display); display: block; }
+.tip .sp { font: 700 26px/1 var(--display); font-variant-numeric: tabular-nums; margin: 6px 0 4px; }
+.tip .sp small { font: 500 13px var(--body); color: var(--muted); }
+.tip .m { color: var(--muted); font-variant-numeric: tabular-nums; }
+.legend { position: absolute; left: 12px; bottom: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: 12px; display: grid; gap: 4px; }
+.legend div { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.legend i { width: 22px; height: 5px; border-radius: 3px; display: inline-block; }
+.legend em { font-style: normal; color: var(--muted); margin-left: auto; padding-left: 10px; }
+.legend h2 { font: 600 11px/1 var(--body); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 4px; }
+aside { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 18px; min-height: 0; }
+.kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.kpi .n { font: 700 30px/1 var(--display); font-variant-numeric: tabular-nums; }
+.kpi .l { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--line); }
+.bar span { display: block; height: 100%; }
+aside h2 { font: 600 11px/1 var(--body); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+.cor { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.cor button { width: 100%; text-align: left; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); cursor: pointer; font: inherit; }
+.cor button:hover { border-color: var(--accent); }
+.cor .t { font: 600 15px/1.2 var(--display); }
+.cor .s { font: 700 18px/1 var(--display); font-variant-numeric: tabular-nums; text-align: right; }
+.cor .d { grid-column: 1 / -1; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+ul.com { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.com .c { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.com .top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.com .t { font: 600 15px/1.2 var(--display); }
+.com .m { font: 700 26px/1 var(--display); font-variant-numeric: tabular-nums; }
+.com .m small { font: 500 13px var(--body); color: var(--muted); }
+.com .b { font: 600 13px/1.2 var(--body); margin-top: 2px; }
+.com .d { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.45; }
+#trip .field { position: relative; margin-bottom: 8px; }
+#trip label { display: block; font: 600 12px/1 var(--body); color: var(--muted); margin-bottom: 4px; }
+#trip .inp { display: flex; gap: 6px; }
+#trip input { flex: 1; min-width: 0; font: 400 14px var(--body); padding: 9px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+#trip input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#trip .pin { width: 38px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 18px; cursor: pointer; }
+#trip .pin[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.sug { position: absolute; z-index: 5; left: 0; right: 44px; top: 100%; margin: 2px 0 0; padding: 4px; list-style: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.2); max-height: 230px; overflow-y: auto; }
+.sug li { padding: 7px 8px; border-radius: 5px; font-size: 13px; cursor: pointer; line-height: 1.3; }
+.sug li:hover, .sug li.on { background: var(--bg); }
+.sug li small { color: var(--muted); display: block; font-size: 11.5px; }
+.sug li.h { color: var(--muted); font-size: 11.5px; cursor: default; }
+#trip .row { display: flex; gap: 8px; margin: 10px 0; }
+#trip .row .go { background: var(--accent); border-color: var(--accent); color: #fff; }
+:root[data-theme="dark"] #trip .row .go, :root[data-theme="dark"] #trip .pin[aria-pressed="true"] { color: #07131c; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) #trip .row .go, :root:not([data-theme="light"]) #trip .pin[aria-pressed="true"] { color: #07131c; } }
+.res .m { font: 700 34px/1 var(--display); font-variant-numeric: tabular-nums; }
+.res .m small { font: 500 14px var(--body); color: var(--muted); }
+.res .b { font: 600 13px/1.3 var(--body); margin-top: 3px; }
+.res .d { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+.pinhint { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 20px; font-size: 13px; display: none; z-index: 4; }
+canvas.pinning { cursor: crosshair; }
+.note { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+.note p { margin: 0 0 6px; }
+@media (max-width: 820px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.25fr) minmax(0, 1fr); }
+  aside { border-left: 0; border-top: 1px solid var(--line); }
+  h1 { font-size: 20px; }
+  .legend { bottom: 8px; left: 8px; padding: 7px 9px; }
+  .legend em { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) { button.chip, .zoom button, .cor button { transition: border-color .12s; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>California freeway speeds</h1>
+    <span class="asof" id="asof">Loading sensor data…</span>
+  </header>
+  <main>
+    <div class="mapwrap" id="mapwrap">
+      <canvas id="map" aria-label="Map of California freeways colored by current average speed"></canvas>
+      <div class="presets" id="presets"></div>
+      <div class="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button></div>
+      <div class="legend" id="legend"></div>
+      <div class="tip" id="tip"></div>
+      <div class="pinhint" id="pinhint"></div>
+    </div>
+    <aside>
+      <section>
+        <div class="kpis" id="kpis"></div>
+      </section>
+      <section>
+        <h2>Share of sensors by speed</h2>
+        <div class="bar" id="bar" role="img" aria-label="Share of sensors by speed band"></div>
+      </section>
+      <section id="trip">
+        <h2>Plan a trip</h2>
+        <div class="field"><label for="from">From</label>
+          <div class="inp"><input id="from" autocomplete="off" placeholder="Address or place in California"><button class="pin" id="pin-from" aria-pressed="false" aria-label="Pick the start on the map" title="Pick on map">⌖</button></div>
+          <ul class="sug" id="sug-from" hidden></ul></div>
+        <div class="field"><label for="to">To</label>
+          <div class="inp"><input id="to" autocomplete="off" placeholder="Address or place in California"><button class="pin" id="pin-to" aria-pressed="false" aria-label="Pick the destination on the map" title="Pick on map">⌖</button></div>
+          <ul class="sug" id="sug-to" hidden></ul></div>
+        <div class="row"><button class="chip go" id="go">Get travel time</button><button class="chip" id="swap">Swap</button></div>
+        <div class="res" id="tripres" aria-live="polite"></div>
+      </section>
+      <section>
+        <h2>Commutes right now</h2>
+        <ul class="com" id="com"><li class="c"><div class="d">Loading…</div></li></ul>
+      </section>
+      <section>
+        <h2>Slowest corridors right now</h2>
+        <ul class="cor" id="cor"></ul>
+      </section>
+      <section class="note" id="note"></section>
+    </aside>
+  </main>
+</div>
+<script>
+(async function () {
+  const BUCKETS = [
+    { max: 25, key: '--s1', label: 'Under 25 mph', short: 'Stop and go' },
+    { max: 35, key: '--s2', label: '25 to 35 mph', short: 'Heavy' },
+    { max: 50, key: '--s3', label: '35 to 50 mph', short: 'Slow' },
+    { max: 60, key: '--s4', label: '50 to 60 mph', short: 'Moderate' },
+    { max: 999, key: '--s5', label: '60 mph and up', short: 'Free flow' }
+  ];
+  const bucketOf = s => BUCKETS.findIndex(b => s < b.max);
+  const PRESETS = [
+    { id: 'ca', name: 'Statewide', b: [-124.6, 32.4, -114.0, 42.0] },
+    { id: 'sf', name: 'Bay Area', b: [-122.75, 37.05, -121.55, 38.25] },
+    { id: 'la', name: 'Los Angeles', b: [-118.9, 33.6, -117.3, 34.4] },
+    { id: 'sd', name: 'San Diego', b: [-117.4, 32.55, -116.8, 33.25] },
+    { id: 'sac', name: 'Sacramento', b: [-121.75, 38.3, -121.0, 38.9] }
+  ];
+  const CA = [[-124.21,42.0],[-120.0,42.0],[-120.0,39.0],[-114.63,35.0],[-114.57,34.85],[-114.13,34.3],[-114.43,34.08],[-114.53,33.93],[-114.5,33.6],[-114.72,33.4],[-114.7,32.72],[-117.12,32.53],[-117.25,32.67],[-117.3,33.1],[-117.65,33.45],[-118.1,33.72],[-118.4,33.75],[-118.5,34.03],[-119.2,34.15],[-119.6,34.4],[-120.5,34.45],[-120.65,34.9],[-120.9,35.4],[-121.3,35.65],[-121.9,36.3],[-121.95,36.6],[-121.8,36.8],[-122.4,37.2],[-122.5,37.8],[-123.0,38.0],[-123.7,38.9],[-123.8,39.6],[-124.35,40.3],[-124.1,40.9],[-124.15,41.7]];
+  const CITIES = [
+    ['Los Angeles', -118.24, 34.05, 8], ['San Francisco', -122.42, 37.77, 8], ['San Diego', -117.16, 32.72, 8],
+    ['Sacramento', -121.49, 38.58, 8], ['San Jose', -121.89, 37.34, 8], ['Fresno', -119.79, 36.74, 8],
+    ['Bakersfield', -119.02, 35.37, 8], ['Oakland', -122.27, 37.8, 10], ['Riverside', -117.4, 33.95, 10],
+    ['Stockton', -121.29, 37.96, 9], ['Santa Barbara', -119.7, 34.42, 9], ['Redding', -122.39, 40.59, 7],
+    ['Santa Rosa', -122.71, 38.44, 10], ['Irvine', -117.83, 33.68, 11], ['Long Beach', -118.19, 33.77, 11],
+    ['Modesto', -121.0, 37.64, 9], ['Santa Cruz', -122.03, 36.97, 10], ['Palm Springs', -116.55, 33.83, 9]
+  ];
+
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const $ = id => document.getElementById(id);
+  const fmt = n => n.toLocaleString('en-US');
+
+  let R = [], SEG = [], top = [], loaded = false;
+  const trip = { from: null, to: null, route: null, pin: null };
+  const esc = t => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const dirName = { N: 'North', S: 'South', E: 'East', W: 'West' };
+  const boundsOf = pts => {
+    let w = 180, e = -180, s = 90, n = -90;
+    pts.forEach(p => { w = Math.min(w, p.lon); e = Math.max(e, p.lon); s = Math.min(s, p.lat); n = Math.max(n, p.lat); });
+    return [w, s, e, n];
+  };
+
+  const mx = lon => (lon + 180) / 360;
+  const my = lat => { const r = lat * Math.PI / 180; return (1 - Math.log(Math.tan(Math.PI / 4 + r / 2)) / Math.PI) / 2; };
+  function ingest(T) {
+  hover = null;
+  R = T.rows.map(a => ({ lat: a[0], lon: a[1], sp: a[2], flow: a[3], occ: a[4], fw: a[5], dir: a[6], pm: a[7], name: a[8], lanes: a[9], d: a[10], x: mx(a[1]), y: my(a[0]) }));
+
+  // Link neighboring sensors along each freeway direction into segments.
+  const groups = new Map();
+  R.forEach(r => { const k = r.fw + r.dir; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); });
+  SEG = [];
+  groups.forEach(list => {
+    list.sort((a, b) => a.pm - b.pm);
+    for (let i = 1; i < list.length; i++) {
+      const a = list[i - 1], b = list[i];
+      const km = Math.hypot((b.lon - a.lon) * Math.cos(a.lat * Math.PI / 180), b.lat - a.lat) * 111;
+      if (km > 6 || b.pm - a.pm > 5) continue;
+      SEG.push({ a, b, sp: (a.sp + b.sp) / 2, sgn: (a.dir === 'N' || a.dir === 'E') ? 1 : -1 });
+    }
+  });
+  SEG.sort((p, q) => q.sp - p.sp); // slow segments paint last, on top
+
+  // Summary numbers
+  const speeds = R.map(r => r.sp).sort((a, b) => a - b);
+  const median = speeds[speeds.length >> 1];
+  const counts = BUCKETS.map(() => 0);
+  R.forEach(r => counts[bucketOf(r.sp)]++);
+  const slow = counts[0] + counts[1];
+  $('kpis').innerHTML =
+    `<div class="kpi"><div class="n">${fmt(R.length)}</div><div class="l">sensors reporting</div></div>` +
+    `<div class="kpi"><div class="n">${median}</div><div class="l">median mph</div></div>` +
+    `<div class="kpi"><div class="n">${(100 * slow / R.length).toFixed(1)}%</div><div class="l">under 35 mph</div></div>`;
+  $('bar').innerHTML = BUCKETS.map((b, i) => `<span style="width:${100 * counts[i] / R.length}%;background:var(${b.key})" title="${b.label}: ${fmt(counts[i])} sensors"></span>`).join('');
+  $('legend').innerHTML = '<h2>Average speed</h2>' + BUCKETS.slice().reverse().map(b => {
+    const i = BUCKETS.indexOf(b);
+    return `<div><i style="background:var(${b.key})"></i>${b.label}<em>${fmt(counts[i])}</em></div>`;
+  }).join('');
+
+  // Time stamp
+  const stamps = Object.values(T.stamps).map(s => { const m = s.match(/(\d+)\/(\d+)\/(\d+) (\d+):(\d+)/); return +m[4] * 60 + +m[5]; });
+  const day = Object.values(T.stamps)[0].split(' ')[0];
+  const hm = t => { const h = Math.floor(t / 60), m = t % 60; return ((h + 11) % 12 + 1) + ':' + String(m).padStart(2, '0') + (h < 12 ? ' AM' : ' PM'); };
+  const t0 = Math.min(...stamps), t1 = Math.max(...stamps);
+  $('asof').textContent = `Live · 5-minute averages, ${day}, ${t0 === t1 ? hm(t0) : hm(t0) + ' to ' + hm(t1)} Pacific · Caltrans PeMS`;
+
+  // Corridors
+  const cg = new Map();
+  R.forEach(r => { const k = r.fw + r.dir; if (!cg.has(k)) cg.set(k, []); cg.get(k).push(r); });
+  const cors = [];
+  cg.forEach((list, k) => {
+    if (list.length < 6) return;
+    const slowList = list.filter(r => r.sp < 35);
+    if (slowList.length < 3) return;
+    const minSp = Math.min(...slowList.map(r => r.sp));
+    const avg = slowList.reduce((s, r) => s + r.sp, 0) / slowList.length;
+    cors.push({ fw: list[0].fw, dir: list[0].dir, n: list.length, slow: slowList, avg, minSp });
+  });
+  cors.sort((a, b) => b.slow.length - a.slow.length);
+  top = cors.slice(0, 8);
+  $('cor').innerHTML = top.length ? top.map((c, i) =>
+    `<li><button data-i="${i}"><span class="t">Freeway ${c.fw} ${dirName[c.dir] || c.dir}</span><span class="s" style="color:var(${BUCKETS[bucketOf(c.avg)].key})">${Math.round(c.avg)} mph</span>` +
+    `<span class="d">${c.slow.length} of ${c.n} sensors under 35 mph · slowest ${Math.round(c.minSp)} mph</span></button></li>`).join('')
+    : '<li class="note">No corridor has three or more sensors under 35 mph right now.</li>';
+
+  // Coverage note
+  const dcount = {};
+  R.forEach(r => dcount[r.d] = (dcount[r.d] || 0) + 1);
+  const lowCov = Object.keys(T.totals).filter(d => (dcount[d] || 0) / T.totals[d] < 0.4).map(d => 'District ' + d);
+  const totML = Object.values(T.totals).reduce((a, b) => a + b, 0);
+  $('note').innerHTML =
+    `<p>Each line is built from mainline detectors, joined to their neighbors on the same freeway and direction. The two directions of travel are drawn side by side. Hover or tap a line for one sensor’s speed and flow.</p>` +
+    `<p>${fmt(R.length)} of ${fmt(totML)} mainline sensors in Districts 3 to 12 sent a usable speed in the latest file. ${lowCov.length ? lowCov.join(', ') + ' have the thinnest coverage right now, so some freeways there show gaps. ' : ''}Districts 1 and 2 are not in the public 5-minute feed.</p>`;
+  }
+
+  function renderCommutes(list) {
+    const el = $('com');
+    el.innerHTML = list.map(c => {
+      if (!c.ok) return `<li class="c"><div class="t">${c.name}</div><div class="d">${c.reason}</div></li>`;
+      const level = c.delay_minutes >= 10 ? '--s1' : c.delay_minutes >= 4 ? '--s2' : c.delay_minutes >= 2 ? '--s3' : '--s5';
+      const badge = c.delay_minutes >= 2 ? `+${c.delay_minutes} min over free flow` : 'Free flow';
+      const est = c.estimated_minutes ? ` Plus about ${c.estimated_minutes} min estimated for ${c.estimated_miles} mi outside sensor coverage (${c.estimated_note}).` : '';
+      const gap = c.has_gap ? ' Some sensors on this route are not reporting, so the estimate fills those gaps.' : '';
+      return `<li class="c"><div class="top"><span class="t">${c.name}</span><span class="m" style="color:var(${level})">${c.minutes}<small> min</small></span></div>` +
+        `<div class="b" style="color:var(${level})">${badge}</div>` +
+        `<div class="d">${c.sensor_miles} mi of freeway at ${c.avg_mph} mph average, from ${c.sensors} sensors. Slowest: ${esc(c.slowest.name) || 'unnamed sensor'}, ${c.slowest.mph} mph.${est}${gap}</div></li>`;
+    }).join('');
+  }
+
+  async function refresh() {
+    try {
+      const resp = await fetch('/api/traffic');
+      const T = await resp.json();
+      if (!resp.ok) throw new Error(T.error || 'unavailable');
+      ingest(T); loaded = true; draw();
+    } catch (e) {
+      if (!loaded) $('asof').textContent = 'Live data is unavailable right now. Retrying…';
+      else $('asof').textContent += ' · refresh failed, showing the last good data';
+    }
+    try {
+      const resp = await fetch('/api/commutes');
+      const j = await resp.json();
+      if (resp.ok) renderCommutes(j.commutes);
+    } catch (e) { /* keep the previous commute cards */ }
+  }
+
+  // Canvas and view
+  const cv = $('map'), ctx = cv.getContext('2d'), wrap = $('mapwrap');
+  let W = 0, H = 0, dpr = 1;
+  const view = { cx: 0.2, cy: 0.4, z: 5 };
+  const scaleOf = z => 256 * Math.pow(2, z);
+  function resize() {
+    dpr = window.devicePixelRatio || 1;
+    W = wrap.clientWidth; H = wrap.clientHeight;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    draw();
+  }
+  function fit(b, animate) {
+    const x0 = mx(b[0]), x1 = mx(b[2]), y0 = my(b[3]), y1 = my(b[1]);
+    const padX = 40, padY = 70;
+    const z = Math.log2(Math.min((W - 2 * padX) / (x1 - x0), (H - 2 * padY) / (y1 - y0)) / 256);
+    const target = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, z: Math.max(4, Math.min(14, z)) };
+    if (!animate || matchMedia('(prefers-reduced-motion: reduce)').matches) { Object.assign(view, target); draw(); return; }
+    const from = { ...view }, t0 = performance.now(), dur = 420;
+    (function step(now) {
+      const t = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - t, 3);
+      view.cx = from.cx + (target.cx - from.cx) * e; view.cy = from.cy + (target.cy - from.cy) * e; view.z = from.z + (target.z - from.z) * e;
+      draw(); if (t < 1) requestAnimationFrame(step);
+    })(t0);
+  }
+  const sx = x => (x - view.cx) * scaleOf(view.z) + W / 2;
+  const sy = y => (y - view.cy) * scaleOf(view.z) + H / 2;
+
+  let hover = null;
+  function draw() {
+    if (!W) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = css('--sea'); ctx.fillRect(0, 0, W, H);
+    ctx.beginPath();
+    CA.forEach((p, i) => { const X = sx(mx(p[0])), Y = sy(my(p[1])); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+    ctx.closePath(); ctx.fillStyle = css('--land'); ctx.fill();
+    ctx.strokeStyle = css('--line'); ctx.lineWidth = 1; ctx.stroke();
+
+    const w = Math.max(1.3, Math.min(6, 1.2 + (view.z - 5) * 0.55));
+    const off = w * 0.62;
+    ctx.lineCap = 'round';
+    const cols = BUCKETS.map(b => css(b.key));
+    ctx.lineWidth = w;
+    for (const s of SEG) {
+      let ax = sx(s.a.x), ay = sy(s.a.y), bx = sx(s.b.x), by = sy(s.b.y);
+      if ((ax < -20 && bx < -20) || (ax > W + 20 && bx > W + 20) || (ay < -20 && by < -20) || (ay > H + 20 && by > H + 20)) continue;
+      const dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy) || 1;
+      const ox = -dy / L * off * s.sgn, oy = dx / L * off * s.sgn;
+      ctx.strokeStyle = cols[bucketOf(s.sp)];
+      ctx.beginPath(); ctx.moveTo(ax + ox, ay + oy); ctx.lineTo(bx + ox, by + oy); ctx.stroke();
+    }
+    // trip overlay
+    if (trip.route && trip.route.ok && trip.from && trip.to) {
+      const P = trip.route.path.map(p => [sx(mx(p[1])), sy(my(p[0])), p[2]]);
+      const on = [sx(mx(trip.route.on[1])), sy(my(trip.route.on[0]))], off = [sx(mx(trip.route.off[1])), sy(my(trip.route.off[0]))];
+      const A = [sx(mx(trip.from.lon)), sy(my(trip.from.lat))], B = [sx(mx(trip.to.lon)), sy(my(trip.to.lat))];
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.beginPath(); P.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+      ctx.lineWidth = w + 7; ctx.strokeStyle = css('--ink'); ctx.globalAlpha = 0.9; ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.lineWidth = w + 3; ctx.strokeStyle = css('--panel'); ctx.stroke();
+      ctx.lineWidth = w + 1;
+      for (let i = 1; i < P.length; i++) {
+        ctx.strokeStyle = cols[bucketOf((P[i][2] + P[i - 1][2]) / 2)];
+        ctx.beginPath(); ctx.moveTo(P[i - 1][0], P[i - 1][1]); ctx.lineTo(P[i][0], P[i][1]); ctx.stroke();
+      }
+      ctx.setLineDash([4, 5]); ctx.lineWidth = 2.5; ctx.strokeStyle = css('--accent');
+      ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(on[0], on[1]); ctx.moveTo(off[0], off[1]); ctx.lineTo(B[0], B[1]); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    for (const [pt, ch] of [[trip.from, 'A'], [trip.to, 'B']]) {
+      if (!pt) continue;
+      const X = sx(mx(pt.lon)), Y = sy(my(pt.lat));
+      ctx.beginPath(); ctx.arc(X, Y, 11, 0, 6.3); ctx.fillStyle = css('--accent'); ctx.fill();
+      ctx.lineWidth = 2.5; ctx.strokeStyle = css('--panel'); ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = '700 12px Barlow, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(ch, X, Y + 0.5); ctx.textAlign = 'left';
+    }
+    ctx.font = '500 12px Barlow, system-ui, sans-serif';
+    // city labels
+    ctx.font = '500 12px Barlow, system-ui, sans-serif'; ctx.textBaseline = 'middle';
+    const ink = css('--ink'), land = css('--land');
+    ctx.lineJoin = 'round';
+    for (const c of CITIES) {
+      if (view.z < c[3] - 1.2) continue;
+      const X = sx(mx(c[1])), Y = sy(my(c[2]));
+      if (X < 0 || X > W || Y < 0 || Y > H) continue;
+      ctx.lineWidth = 3; ctx.strokeStyle = land; ctx.strokeText(c[0], X + 8, Y);
+      ctx.fillStyle = ink; ctx.fillText(c[0], X + 8, Y);
+      ctx.beginPath(); ctx.arc(X, Y, 2.5, 0, 6.3); ctx.fillStyle = ink; ctx.fill();
+    }
+    if (hover) {
+      const X = sx(hover.x), Y = sy(hover.y);
+      ctx.beginPath(); ctx.arc(X, Y, 7, 0, 6.3); ctx.lineWidth = 2; ctx.strokeStyle = ink; ctx.stroke();
+    }
+  }
+
+  // Presets
+  const pbox = $('presets');
+  PRESETS.forEach(p => {
+    const b = document.createElement('button');
+    b.className = 'chip'; b.textContent = p.name; b.dataset.id = p.id; b.setAttribute('aria-pressed', 'false');
+    b.onclick = () => { fit(p.b, true); markPreset(p.id); };
+    pbox.appendChild(b);
+  });
+  function markPreset(id) { pbox.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.id === id))); }
+  $('cor').addEventListener('click', e => {
+    const btn = e.target.closest('button'); if (!btn) return;
+    const c = top[+btn.dataset.i];
+    const b = boundsOf(c.slow);
+    const padLon = Math.max(0.03, (b[2] - b[0]) * 0.25), padLat = Math.max(0.03, (b[3] - b[1]) * 0.25);
+    fit([b[0] - padLon, b[1] - padLat, b[2] + padLon, b[3] + padLat], true); markPreset('');
+  });
+
+  // Zoom helpers
+  function zoomAt(px, py, dz) {
+    const nz = Math.max(4, Math.min(14, view.z + dz));
+    const wx = (px - W / 2) / scaleOf(view.z) + view.cx, wy = (py - H / 2) / scaleOf(view.z) + view.cy;
+    view.z = nz; view.cx = wx - (px - W / 2) / scaleOf(nz); view.cy = wy - (py - H / 2) / scaleOf(nz);
+    draw();
+  }
+  $('zin').onclick = () => { zoomAt(W / 2, H / 2, 0.8); markPreset(''); };
+  $('zout').onclick = () => { zoomAt(W / 2, H / 2, -0.8); markPreset(''); };
+  cv.addEventListener('wheel', e => { e.preventDefault(); const r = cv.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, -e.deltaY * 0.0022); markPreset(''); hideTip(); }, { passive: false });
+
+  // Pointer drag and pinch
+  const ptrs = new Map(); let lastPinch = 0, moved = false;
+  cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = false; cv.classList.add('drag'); lastPinch = 0; });
+  cv.addEventListener('pointermove', e => {
+    const r = cv.getBoundingClientRect();
+    if (ptrs.has(e.pointerId)) {
+      const p = ptrs.get(e.pointerId);
+      if (ptrs.size === 1) {
+        const dx = e.clientX - p.x, dy = e.clientY - p.y;
+        if (Math.abs(dx) + Math.abs(dy) > 0) { moved = true; hideTip(); }
+        view.cx -= dx / scaleOf(view.z); view.cy -= dy / scaleOf(view.z); markPreset('');
+      } else if (ptrs.size === 2) {
+        ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const [a, b] = [...ptrs.values()];
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (lastPinch) zoomAt((a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top, Math.log2(d / lastPinch));
+        lastPinch = d; moved = true; hideTip();
+      }
+      ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      draw();
+    } else if (e.pointerType === 'mouse') {
+      probe(e.clientX - r.left, e.clientY - r.top);
+    }
+  });
+  const endPtr = e => { ptrs.delete(e.pointerId); lastPinch = 0; if (!ptrs.size) cv.classList.remove('drag'); };
+  cv.addEventListener('pointerup', e => {
+    const r = cv.getBoundingClientRect();
+    if (!moved && trip.pin) { pinAt(e.clientX - r.left, e.clientY - r.top); endPtr(e); return; }
+    if (!moved && e.pointerType !== 'mouse') probe(e.clientX - r.left, e.clientY - r.top);
+    endPtr(e);
+  });
+  cv.addEventListener('pointercancel', endPtr);
+  cv.addEventListener('pointerleave', () => { if (!ptrs.size) hideTip(); });
+
+  // Hover / tap probe
+  const tip = $('tip');
+  function hideTip() { tip.style.display = 'none'; if (hover) { hover = null; draw(); } }
+  function probe(px, py) {
+    let best = null, bd = 14 * 14;
+    for (const r of R) {
+      const dx = sx(r.x) - px, dy = sy(r.y) - py;
+      if (Math.abs(dx) > 14 || Math.abs(dy) > 14) continue;
+      const d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = r; }
+    }
+    if (!best) { hideTip(); return; }
+    if (best !== hover) { hover = best; draw(); }
+    const perLane = best.lanes ? Math.round(best.flow * 12 / best.lanes) : null;
+    const bk = BUCKETS[bucketOf(best.sp)];
+    tip.innerHTML =
+      `<b>${best.name || 'Mainline sensor'}</b><span class="m">Freeway ${best.fw} ${dirName[best.dir] || best.dir} · District ${best.d}</span>` +
+      `<div class="sp" style="color:var(${bk.key})">${best.sp} <small>mph · ${bk.short.toLowerCase()}</small></div>` +
+      `<div class="m">${perLane !== null ? fmt(perLane) + ' vehicles/hour per lane' : fmt(best.flow * 12) + ' vehicles/hour'}<br>Occupancy ${best.occ}% · ${best.lanes} lane${best.lanes === 1 ? '' : 's'}</div>`;
+    tip.style.display = 'block';
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let L = sx(best.x) + 14, Tp = sy(best.y) - th / 2;
+    if (L + tw > W - 8) L = sx(best.x) - tw - 14;
+    Tp = Math.max(8, Math.min(H - th - 8, Tp));
+    tip.style.left = L + 'px'; tip.style.top = Tp + 'px';
+  }
+
+  // ---- Trip planner
+  const PLACES = [
+    ['Emeryville', 37.8313, -122.2865], ['UCSF Mission Bay', 37.7687, -122.3922], ['UCSF Parnassus', 37.7631, -122.4578],
+    ['San Francisco downtown', 37.7879, -122.4075], ['SFO airport', 37.6213, -122.379], ['Oakland downtown', 37.8044, -122.2712],
+    ['Oakland airport', 37.7126, -122.2197], ['Berkeley', 37.8716, -122.2727], ['San Jose downtown', 37.3382, -121.8863],
+    ['Palo Alto', 37.4419, -122.143], ['Santa Rosa', 38.4404, -122.7141], ['Sacramento downtown', 38.5816, -121.4944],
+    ['Davis', 38.5449, -121.7405], ['Stockton', 37.9577, -121.2908], ['Fresno', 36.7378, -119.7871], ['Bakersfield', 35.3733, -119.0187],
+    ['Los Angeles downtown', 34.0522, -118.2437], ['LAX airport', 33.9416, -118.4085], ['Pasadena', 34.1478, -118.1445],
+    ['Long Beach', 33.7701, -118.1937], ['Anaheim', 33.8366, -117.9143], ['Irvine', 33.6846, -117.8265], ['Riverside', 33.9533, -117.3962],
+    ['San Diego downtown', 32.7157, -117.1611], ['San Diego airport', 32.7338, -117.1933], ['Oceanside', 33.1959, -117.3795], ['Santa Barbara', 34.4208, -119.6982]
+  ];
+  const FIELDS = { from: { inp: $('from'), sug: $('sug-from'), pin: $('pin-from'), label: 'start' }, to: { inp: $('to'), sug: $('sug-to'), pin: $('pin-to'), label: 'destination' } };
+  const unproject = (px, py) => {
+    const x = (px - W / 2) / scaleOf(view.z) + view.cx, y = (py - H / 2) / scaleOf(view.z) + view.cy;
+    return { lon: x * 360 - 180, lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180 / Math.PI };
+  };
+  function setPoint(which, pt) {
+    trip[which] = pt; FIELDS[which].inp.value = pt.name;
+    FIELDS[which].sug.hidden = true; trip.route = null;
+    if (trip.from && trip.to) plan(); else { draw(); }
+  }
+  function setPin(which) {
+    trip.pin = trip.pin === which ? null : which;
+    Object.keys(FIELDS).forEach(k => FIELDS[k].pin.setAttribute('aria-pressed', String(trip.pin === k)));
+    cv.classList.toggle('pinning', !!trip.pin);
+    const h = $('pinhint');
+    h.style.display = trip.pin ? 'block' : 'none';
+    if (trip.pin) h.textContent = `Click the map to set the ${FIELDS[trip.pin].label}`;
+  }
+  function pinAt(px, py) {
+    const which = trip.pin, p = unproject(px, py);
+    setPin(which);
+    if (p.lat < 32.3 || p.lat > 42.1 || p.lon < -124.6 || p.lon > -114.0) { $('tripres').innerHTML = '<div class="d">That point is outside California.</div>'; return; }
+    setPoint(which, { name: `Pin at ${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}`, lat: p.lat, lon: p.lon });
+  }
+  $('pin-from').onclick = () => setPin('from');
+  $('pin-to').onclick = () => setPin('to');
+  $('swap').onclick = () => {
+    const f = trip.from, t = trip.to;
+    trip.from = t; trip.to = f; $('from').value = t ? t.name : ''; $('to').value = f ? f.name : '';
+    trip.route = null; if (trip.from && trip.to) plan(); else draw();
+  };
+  $('go').onclick = () => { if (trip.from && trip.to) plan(); else $('tripres').innerHTML = '<div class="d">Pick both a start and a destination first. Choose from the suggestions, or use the pin button.</div>'; };
+
+  let tripSeq = 0;
+  async function plan(refit = true) {
+    const seq = ++tripSeq, box = $('tripres');
+    box.innerHTML = '<div class="d">Checking live speeds…</div>';
+    try {
+      const resp = await fetch(`/api/route?from=${trip.from.lat},${trip.from.lon}&to=${trip.to.lat},${trip.to.lon}`);
+      const j = await resp.json();
+      if (seq !== tripSeq) return;
+      if (!resp.ok) throw new Error(j.error);
+      trip.route = j;
+      if (!j.ok) { box.innerHTML = `<div class="d">${esc(j.reason)}</div>`; draw(); return; }
+      const lvl = j.delay_minutes >= 10 ? '--s1' : j.delay_minutes >= 4 ? '--s2' : j.delay_minutes >= 2 ? '--s3' : '--s5';
+      box.innerHTML = `<div class="m" style="color:var(${lvl})">${j.minutes}<small> min</small></div>` +
+        `<div class="b" style="color:var(${lvl})">${j.delay_minutes >= 2 ? '+' + j.delay_minutes + ' min of freeway delay' : 'Free flow on the freeway'}</div>` +
+        `<div class="d">Freeway ${j.fw} ${dirName[j.dir]}: ${j.freeway_miles} mi at ${j.avg_mph} mph average, from ${j.sensors} sensors. Slowest: ${esc(j.slowest.name) || 'unnamed sensor'}, ${j.slowest.mph} mph.<br>` +
+        `Getting on and off the freeway: about ${j.access_minutes} min over ${j.access_miles} mi of streets, estimated at 25 mph, not measured.${j.has_gap ? '<br>Some sensors on this stretch are not reporting, so the estimate fills those gaps.' : ''}<br>` +
+        `Considers one freeway per trip, so trips that need a transfer between freeways may show no result or a slower one than a real route.</div>`;
+      const pts = j.path.concat([[trip.from.lat, trip.from.lon], [trip.to.lat, trip.to.lon]]).map(p => ({ lat: p[0], lon: p[1] }));
+      const b = boundsOf(pts), pl = (b[2] - b[0]) * 0.15, pa = (b[3] - b[1]) * 0.15;
+      if (refit) { fit([b[0] - pl, b[1] - pa, b[2] + pl, b[3] + pa], true); markPreset(''); } else draw();
+    } catch (e) {
+      if (seq === tripSeq) { box.innerHTML = '<div class="d">Could not get live speeds right now. Try again in a minute.</div>'; }
+    }
+  }
+
+  // suggestions
+  function showSug(which, items, loading) {
+    const f = FIELDS[which], ul = f.sug;
+    ul.innerHTML = '';
+    items.forEach(it => {
+      const li = document.createElement('li'); li.setAttribute('role', 'option');
+      const main = it.name.split(',')[0], rest = it.name.split(',').slice(1, 3).join(',').trim();
+      li.textContent = main;
+      if (rest) { const sm = document.createElement('small'); sm.textContent = rest; li.appendChild(sm); }
+      li.addEventListener('pointerdown', e => { e.preventDefault(); setPoint(which, { name: it.name.length > 60 ? main + (rest ? ', ' + rest : '') : it.name, lat: it.lat, lon: it.lon }); });
+      ul.appendChild(li);
+    });
+    if (loading) { const li = document.createElement('li'); li.className = 'h'; li.textContent = 'Searching addresses…'; ul.appendChild(li); }
+    ul.hidden = !ul.children.length;
+  }
+  const timers = {}, geoCache = {};
+  Object.keys(FIELDS).forEach(which => {
+    const f = FIELDS[which];
+    f.inp.addEventListener('input', () => {
+      trip[which] = null; trip.route = null; draw();
+      const q = f.inp.value.trim().toLowerCase();
+      clearTimeout(timers[which]);
+      if (q.length < 2) { f.sug.hidden = true; return; }
+      const local = PLACES.filter(p => p[0].toLowerCase().includes(q)).slice(0, 4).map(p => ({ name: p[0], lat: p[1], lon: p[2] }));
+      const run = async () => {
+        showSug(which, local, q.length >= 3);
+        if (q.length < 3) return;
+        try {
+          const r = geoCache[q] || (geoCache[q] = (await (await fetch('/api/geocode?q=' + encodeURIComponent(q))).json()).results || []);
+          if (f.inp.value.trim().toLowerCase() !== q) return;
+          showSug(which, local.concat(r.filter(x => !local.some(l => Math.abs(l.lat - x.lat) < 0.002 && Math.abs(l.lon - x.lon) < 0.002))));
+          if (!f.sug.children.length) { const li = document.createElement('li'); li.className = 'h'; li.textContent = 'No match in California. Try a fuller address, or use the pin button.'; f.sug.appendChild(li); f.sug.hidden = false; }
+        } catch (e) { showSug(which, local); }
+      };
+      timers[which] = setTimeout(run, local.length ? 150 : 450); showSug(which, local, q.length >= 3);
+    });
+    f.inp.addEventListener('keydown', e => {
+      if (e.key === 'Escape') f.sug.hidden = true;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const first = f.sug.querySelector('li:not(.h)');
+        if (first) first.dispatchEvent(new PointerEvent('pointerdown', { cancelable: true }));
+        else if (trip.from && trip.to) plan();
+      }
+    });
+    f.inp.addEventListener('blur', () => setTimeout(() => { f.sug.hidden = true; }, 120));
+  });
+  // Start with a real trip so the planner opens in a working state.
+  trip.from = { name: 'Emeryville', lat: 37.8313, lon: -122.2865 };
+  trip.to = { name: 'UCSF Mission Bay', lat: 37.7687, lon: -122.3922 };
+  $('from').value = trip.from.name; $('to').value = trip.to.name;
+
+  new ResizeObserver(resize).observe(wrap);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+  new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  resize();
+  fit(PRESETS[0].b, false); markPreset('ca');
+  await refresh();
+  plan();
+  setInterval(() => { refresh(); if (trip.from && trip.to) plan(false); }, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+})();
+</script>
+</body>
+</html>
