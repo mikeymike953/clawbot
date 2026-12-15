@@ -64,6 +64,33 @@ def api_commutes():
         return jsonify(error="Caltrans PeMS data is unavailable right now"), 503
 
 
+def _point(arg):
+    try:
+        lat, lon = (float(x) for x in arg.split(","))
+    except (AttributeError, ValueError):
+        return None
+    return (lat, lon) if 32.0 <= lat <= 42.5 and -125.0 <= lon <= -114.0 else None
+
+
+@app.route("/api/geocode")
+def api_geocode():
+    try:
+        return jsonify(results=traffic.geocode(request.args.get("q", "")))
+    except Exception:
+        return jsonify(error="Address search is unavailable right now"), 503
+
+
+@app.route("/api/route")
+def api_route():
+    start, end = _point(request.args.get("from")), _point(request.args.get("to"))
+    if not start or not end:
+        return jsonify(error="Give from and to as lat,lon inside California"), 400
+    try:
+        return jsonify(traffic.plan_route(traffic.get_live(), start, end))
+    except Exception:
+        return jsonify(error="Caltrans PeMS data is unavailable right now"), 503
+
+
 @app.route("/health")
 def health():
     return jsonify(status="healthy")

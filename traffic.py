@@ -186,3 +186,111 @@ def text_summary():
         else:
             out.append(f"{r['name']}: no data ({r['reason']})")
     return "\n".join(out)
+
+
+# ---------------------------------------------------------------- geocoding
+_geo_cache = {}
+CA_VIEWBOX = "-124.5,42.1,-114.0,32.4"
+
+
+def geocode(q):
+    """Look up a California place or address with OpenStreetMap Nominatim."""
+    q = " ".join(q.split())[:120]
+    if len(q) < 3:
+        return []
+    hit = _geo_cache.get(q.lower())
+    if hit and time.time() - hit[0] < 3600:
+        return hit[1]
+    r = _session.get(
+        "https://nominatim.openstreetmap.org/search",
+        params={"q": q, "format": "jsonv2", "limit": 5, "countrycodes": "us",
+                "viewbox": CA_VIEWBOX, "bounded": 1},
+        headers={"User-Agent": "clawbot-traffic/1.0"}, timeout=10,
+    )
+    r.raise_for_status()
+    out = [{"name": p["display_name"], "lat": float(p["lat"]), "lon": float(p["lon"])} for p in r.json()]
+    if len(_geo_cache) > 500:
+        _geo_cache.clear()
+    _geo_cache[q.lower()] = (time.time(), out)
+    return out
+
+
+# ------------------------------------------------------------ route planner
+ACCESS_MPH = 25.0     # driving between a start or end point and the freeway
+ACCESS_DETOUR = 1.3   # street distance is longer than the straight line
+MAX_ACCESS_MI = 8.0
+
+
+def _miles(p, q):
+    import math
+    dy = (q[0] - p[0]) * 69.0
+    dx = (q[1] - p[1]) * 69.0 * math.cos(math.radians((p[0] + q[0]) / 2))
+    return math.hypot(dx, dy)
+
+
+def plan_route(snapshot, start, end):
+    """Best single-freeway trip between two points, from live sensor speeds.
+
+    Tries every freeway direction with sensors near both ends, adds street time to
+    reach and leave the freeway, and returns the fastest. Trips that need two
+    freeways, or no freeway, are not handled.
+    """
+    direct = _miles(start, end)
+    if direct < 2:
+        return {"ok": False, "reason": "These points are under 2 miles apart. Freeway sensors will not help here."}
+    groups = {}
+    for r in snapshot["rows"]:
+        if not RAMP_NAME.search(r[8]):
+            groups.setdefault((r[5], r[6]), []).append(r)
+    best = None
+    for (fw, d), pts in groups.items():
+        if len(pts) < 3:
+            continue
+        a = min(pts, key=lambda r: _miles(start, (r[0], r[1])))
+        b = min(pts, key=lambda r: _miles(end, (r[0], r[1])))
+        acc_a, acc_b = _miles(start, (a[0], a[1])), _miles(end, (b[0], b[1]))
+        if acc_a > MAX_ACCESS_MI or acc_b > MAX_ACCESS_MI or a is b:
+            continue
+        dlat, dlon = b[0] - a[0], b[1] - a[1]
+        if d in "NS" and (dlat > 0) != (d == "N"):
+            continue
+        if d in "EW" and (dlon > 0) != (d == "E"):
+            continue
+        lo, hi = sorted((a[7], b[7]))
+        seg = sorted((r for r in pts if lo <= r[7] <= hi), key=lambda r: r[7])
+        if len(seg) < 3 or hi - lo < 2:
+            continue
+        if (a[7] > b[7]):
+            seg.reverse()  # order of travel
+        speeds = _median3([r[2] for r in seg])
+        minutes = free = gap = 0.0
+        for i in range(1, len(seg)):
+            miles = abs(seg[i][7] - seg[i - 1][7])
+            gap = max(gap, miles)
+            v = max(5.0, (speeds[i] + speeds[i - 1]) / 2)
+            minutes += miles / v * 60
+            free += miles / FREE_FLOW_MPH * 60
+        access_min = (acc_a + acc_b) * ACCESS_DETOUR / ACCESS_MPH * 60
+        total = minutes + access_min
+        if best is None or total < best["_total"]:
+            slowest = min(seg, key=lambda r: r[2])
+            best = {
+                "_total": total, "fw": fw, "dir": d,
+                "minutes": round(total), "free_flow_minutes": round(free + access_min),
+                "delay_minutes": max(0, round(minutes - free)),
+                "freeway_miles": round(abs(hi - lo), 1), "freeway_minutes": round(minutes, 1),
+                "avg_mph": round(abs(hi - lo) / minutes * 60) if minutes else None,
+                "access_minutes": round(access_min), "access_miles": round((acc_a + acc_b) * ACCESS_DETOUR, 1),
+                "sensors": len(seg), "has_gap": gap > 2.5,
+                "slowest": {"name": slowest[8], "mph": slowest[2]},
+                "path": [[r[0], r[1], r[2]] for r in seg],
+                "on": [a[0], a[1]], "off": [b[0], b[1]],
+            }
+    if best is None:
+        return {"ok": False, "reason": "No single freeway with live sensors serves both ends of this trip. "
+                                       "Try points nearer a freeway, or a trip on one freeway."}
+    best.pop("_total")
+    best["ok"] = True
+    best["direct_miles"] = round(direct, 1)
+    best["as_of"] = snapshot["stamps"].get("4") or next(iter(snapshot["stamps"].values()), "")
+    return best
